@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.8
+
+- Path of Exile 2 1.0: the waystone totals (item rarity, pack size, monster rarity, monster effectiveness, waystone drop chance) start from the game's 1.0 stats.
+- The "monsters gain damage as extra fire" map mods are scored with the monster effectiveness stat they grant in 1.0.
+
 ## 1.4.7
 
 - Built with the current plugin SDK headers (desktop 396: the Well of Souls offers; desktop 395: merchant tab listings and item granted skills). Nothing changes in what the plugin does.

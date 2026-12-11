@@ -61,13 +61,15 @@ struct BorderRule {
 
 // The game's numeric keys of the tracked stats in an item's aggregated stats
 // (Stats.dat row + 1). They move when a patch inserts Stats.dat rows; the plugin
-// re-detects them from the waystones it sees (StatKeyCalibrator).
+// re-detects them from the waystones it sees (StatKeyCalibrator). The defaults are re-derived
+// by Stats.dat Id (StatIds) after each patch: PoE2 1.0 (11.12.2026 unpack) rows 8101..8105
+// (8205..8209 on 25.11.2026).
 struct StatAggregateKeys {
-    static constexpr int kDefaultMonsterEffectiveness = 8209;
-    static constexpr int kDefaultItemRarity           = 8206;
-    static constexpr int kDefaultPackSize             = 8207;
-    static constexpr int kDefaultMonsterRarity        = 8208;
-    static constexpr int kDefaultWaystoneDropChance   = 8210;
+    static constexpr int kDefaultMonsterEffectiveness = 8105;
+    static constexpr int kDefaultItemRarity           = 8102;
+    static constexpr int kDefaultPackSize             = 8103;
+    static constexpr int kDefaultMonsterRarity        = 8104;
+    static constexpr int kDefaultWaystoneDropChance   = 8106;
 
     int monsterEffectiveness = kDefaultMonsterEffectiveness;
     int itemRarity           = kDefaultItemRarity;

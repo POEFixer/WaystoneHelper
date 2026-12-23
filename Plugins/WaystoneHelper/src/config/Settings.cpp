@@ -85,6 +85,14 @@ bool ReadFile(const std::filesystem::path& path, std::string& out) {
 
 }  // namespace
 
+// The defaults of this release, saved beside the keys (stat_aggregate_keys.release_defaults): they
+// tell which game version the keys belong to.
+static json ReleaseDefaultKeys() {
+    return json::array({StatAggregateKeys::kDefaultItemRarity, StatAggregateKeys::kDefaultPackSize,
+                        StatAggregateKeys::kDefaultMonsterRarity, StatAggregateKeys::kDefaultMonsterEffectiveness,
+                        StatAggregateKeys::kDefaultWaystoneDropChance});
+}
+
 int* StatAggregateKeys::Slot(const std::string& statId) {
     if (statId == StatIds::MonsterEffectiveness) return &monsterEffectiveness;
     if (statId == StatIds::ItemRarity)           return &itemRarity;
@@ -214,7 +222,11 @@ std::string Settings::Load(const std::filesystem::path& pluginDir, LoadResult* r
         ColorFromJson(*c, "badge_background", badgeBackgroundColor);
     }
 
-    if (auto k = j.find("stat_aggregate_keys"); k != j.end() && k->is_object()) {
+    // Only keys saved by a release with the same defaults are read. A release for another game version
+    // (or one before 1.4.9, which saved no release_defaults) left keys that name other stats now, often
+    // a tracked neighbour, which the calibrator would confirm: this release's defaults replace them.
+    if (auto k = j.find("stat_aggregate_keys");
+        k != j.end() && k->is_object() && k->value("release_defaults", json()) == ReleaseDefaultKeys()) {
         auto key = [&](const char* name, int def) { return GetIntClamped(*k, name, def, 0, 1 << 24); };
         statAggregateKeys.monsterEffectiveness = key("monster_effectiveness", statAggregateKeys.monsterEffectiveness);
         statAggregateKeys.itemRarity           = key("item_rarity", statAggregateKeys.itemRarity);
@@ -348,6 +360,7 @@ bool Settings::Save(const std::filesystem::path& pluginDir) const {
         keys["pack_size"] = statAggregateKeys.packSize;
         keys["monster_rarity"] = statAggregateKeys.monsterRarity;
         keys["waystone_drop_chance"] = statAggregateKeys.waystoneDropChance;
+        keys["release_defaults"] = ReleaseDefaultKeys();
         j["stat_aggregate_keys"] = std::move(keys);
 
         json groups = json::array();

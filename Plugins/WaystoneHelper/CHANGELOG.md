@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.9
+
+- Path of Exile 2 patch 1.0.1: the waystone totals are right again. After the patch each badge could show the value of another total: pack size showed the item rarity, monster rarity showed the pack size, and so on.
+- The stat keys an older version saved in your settings are replaced by the right ones by themselves. Your groups, colours and other settings stay as they are.
+
 ## 1.4.8
 
 - Path of Exile 2 1.0: the waystone totals (item rarity, pack size, monster rarity, monster effectiveness, waystone drop chance) start from the game's 1.0 stats.

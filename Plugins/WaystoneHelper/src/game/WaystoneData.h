@@ -1,12 +1,9 @@
 #pragma once
-// The waystone affix families and the "final from map" stats each map mod adds.
-// The table ships inside the DLL (WaystoneDataEmbedded.h, generated from
-// data/waystone_data.json), so the plugin needs no data file next to it.
-// Its English labels are also lang/en.json texts: an affix's label is the key
-// "affix_<id>" (lang/dynamic_prefixes.txt lists "affix_") whose text holds {n1},
-// {n2}, ... where the label's numbers go (FillNumbers puts the table's numbers
-// back), and a tracked stat's name is StatNameKey(); tests/test_waystone.cpp
-// checks both against lang/en.json.
+// The waystone affix families and the "final from map" stats each map mod adds, from the table inside
+// the DLL (WaystoneDataEmbedded.h, generated from data/waystone_data.json).
+// Its English labels are also lang/en.json texts, and tests/test_waystone.cpp holds the two together:
+// an affix's label is the key "affix_<id>" (exempted in lang/dynamic_prefixes.txt) whose text has
+// {n1}, {n2}, ... where the label's numbers go; a tracked stat's name is StatNameKey().
 
 #include "WaystoneTypes.h"
 
@@ -40,11 +37,9 @@ struct Affix {
     std::string Id;
     std::string LabelKey;    // lang/en.json key of the label ("affix_<Id>")
     std::string Label;       // the table's English label, lines joined by " / "
-    std::string Short;       // the first line of Label ("(20-24)% increased Monster Damage")
     std::string Category;    // "Prefix" / "Suffix"
     std::vector<std::string> Numbers;   // LabelNumbers(Label): {n1}, {n2}, ... of its lang/en.json text
-    std::vector<std::string> ModIds;
-    std::unordered_set<std::string> NormModIds;
+    std::unordered_set<std::string> NormModIds;   // its mods, NormalizeIdentifier form
 };
 
 // The numbers of an affix label, in order, each with its sign, range and percent
@@ -134,9 +129,7 @@ inline const char* CategoryKey(std::string_view category) {
 
 class WaystoneData {
 public:
-    // Parses the table; returns a one-line English status (the Diagnostics card words
-    // Loaded(), Affixes().size() and ModCount() in the program language).
-    std::string LoadFromText(std::string_view text) {
+    void LoadFromText(std::string_view text) {
         m_affixes.clear();
         m_affixIndex.clear();
         m_modStatIds.clear();
@@ -144,15 +137,12 @@ public:
         m_loaded = false;
 
         nlohmann::json j = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
-        if (j.is_discarded() || !j.is_object())
-            return "The built-in waystone table could not be read: only the affix count works.";
+        if (j.is_discarded() || !j.is_object()) return;   // only the affix count works then
 
         LoadGeneratedStats(j);
         LoadAffixes(j);
         LoadModStatIds(j);
         m_loaded = true;
-        return "Built-in table: " + std::to_string(m_affixes.size()) + " affix families, "
-             + std::to_string(m_modStatIds.size()) + " map mods.";
     }
 
     bool Loaded() const { return m_loaded; }
@@ -226,17 +216,13 @@ private:
             a.Label = Str(e, "label");
             if (a.Label.empty()) a.Label = a.Id;
             a.Numbers = LabelNumbers(a.Label);
-            const auto cut = a.Label.find(" / ");
-            a.Short = cut == std::string::npos ? a.Label : a.Label.substr(0, cut);
             a.Category = Str(e, "category");
             auto mods = e.find("modIds");
             if (mods != e.end() && mods->is_array()) {
                 for (const auto& m : *mods) {
                     if (!m.is_string()) continue;
-                    std::string raw = m.get<std::string>();
-                    if (raw.empty()) continue;
-                    a.NormModIds.insert(NormalizeIdentifier(raw));
-                    a.ModIds.push_back(std::move(raw));
+                    std::string id = NormalizeIdentifier(m.get_ref<const std::string&>());
+                    if (!id.empty()) a.NormModIds.insert(std::move(id));
                 }
             }
             const std::string normId = NormalizeIdentifier(a.Id);

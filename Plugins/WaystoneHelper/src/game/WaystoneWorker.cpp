@@ -6,6 +6,11 @@ namespace WaystoneHelper {
 
 namespace {
 
+// The host reads the inventories on its own thread within about this long of a request:
+// a scan that took them at once would show the answer to the request before it.
+constexpr int kAnswerMs = 40;
+// Faulting ticks in a row before the log says so.
+constexpr int kFaultsToReport = 10;
 // With no waystone on screen a slower pace is enough to notice a window opening.
 constexpr int kIdleScanIntervalMs = 450;
 // Without a DrawUI heartbeat for this long the worker stops scanning.
@@ -35,6 +40,8 @@ void WaystoneWorker::Start(const PluginSDK::Context* ctx) {
     m_publishedCalibration.reset();
     m_publishedObserved = -1;
     m_forceScan = true;
+    m_requestOut = false;
+    m_faultsInARow = 0;
     m_lastVisible = 0;
     m_avgMs = 0.0;
     m_faultBackoffUntil = {};
@@ -102,7 +109,10 @@ void WaystoneWorker::Loop() {
             m_faults.fetch_add(1, std::memory_order_relaxed);
             m_scanner.Reset();
             m_forceScan = true;
+            m_requestOut = false;
             m_faultBackoffUntil = Clock::now() + std::chrono::seconds(1);
+            if (++m_faultsInARow == kFaultsToReport && m_ctx)
+                m_ctx->Log.Error("Waystone Helper: the background scan keeps failing; retrying every second");
         }
         const bool active = ActiveNow();
         std::unique_lock<std::mutex> lk(m_wakeMutex);
@@ -156,18 +166,31 @@ void WaystoneWorker::Tick() {
         }
         m_workerEpoch = epoch;
         m_forceScan = true;
+        m_requestOut = false;
         m_lastVisible = 0;
     }
-    if (!m_ctx || !ActiveNow()) return;
-
-    int interval = std::clamp(options.scanIntervalMs, WaystoneHelperConfig::kScanIntervalMinMs,
-                              WaystoneHelperConfig::kScanIntervalMaxMs);
-    if (m_lastVisible == 0) interval = (std::max)(interval, kIdleScanIntervalMs);
-    if (!m_forceScan &&
-        std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastScan).count() < interval)
+    if (!m_ctx || !ActiveNow()) {
+        m_requestOut = false;   // an answer from before the pause is old
         return;
-    m_lastScan = now;
-    m_forceScan = false;
+    }
+
+    // Two steps: ask the host for a fresh inventory reading, take it kAnswerMs later.
+    if (!m_requestOut) {
+        int interval = std::clamp(options.scanIntervalMs, WaystoneHelperConfig::kScanIntervalMinMs,
+                                  WaystoneHelperConfig::kScanIntervalMaxMs);
+        if (m_lastVisible == 0) interval = (std::max)(interval, kIdleScanIntervalMs);
+        if (!m_forceScan &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastRequest).count() < interval)
+            return;
+        m_ctx->Inventory.Scan(-1);
+        m_requestOut = true;
+        m_lastRequest = now;
+        m_scanDueAt = now + std::chrono::milliseconds(kAnswerMs);
+        m_forceScan = false;
+        return;
+    }
+    if (now < m_scanDueAt) return;
+    m_requestOut = false;
 
     ScanStats stats;
     std::vector<VisibleWaystone> visible =
@@ -190,6 +213,7 @@ void WaystoneWorker::Tick() {
     frame->stats = stats;
     frame->avgMs = m_avgMs;
     frame->calibration = m_publishedCalibration;
+    m_faultsInARow = 0;
     std::lock_guard<std::mutex> lk(m_outMutex);
     m_frame = std::move(frame);
 }

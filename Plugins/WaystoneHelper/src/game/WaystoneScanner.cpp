@@ -24,13 +24,11 @@ std::vector<VisibleWaystone> WaystoneScanner::Scan(const PluginSDK::Context* ctx
     const auto t0 = Clock::now();
     const std::uint64_t scan = ++m_scanCounter;
 
-    // Read what the host published, then ask for a fresh scan for next time
-    // (the host reads inventories on its own worker thread).
     const auto all = ctx->Inventory.GetAll();
-    ctx->Inventory.Scan(-1);
 
     std::unordered_set<std::uintptr_t> seenThisScan;
     int reads = 0;
+    double readMs = 0.0;
     for (const auto& inv : all) {
         const bool trustedGrid = IsMainInventoryName(ctx->Inventory.GetName(inv.InventoryId));
         for (const auto& item : inv.Items) {
@@ -44,32 +42,33 @@ std::vector<VisibleWaystone> WaystoneScanner::Scan(const PluginSDK::Context* ctx
             const bool fresh = !e.parsed || e.parsed->sourcePath != item.Path;
             if (fresh) e.attempted = false;
             const bool hovered = item.Address == hoveredAddress;
-            const bool withinBudget = reads < kMaxReadsPerScan && MsSince(t0) < kReadBudgetMs;
+            const bool withinBudget = reads < kMaxReadsPerScan && readMs < kReadBudgetMs;
             const auto sinceRead = std::chrono::duration_cast<std::chrono::milliseconds>(t0 - e.readAt).count();
             const auto sinceAttempt = std::chrono::duration_cast<std::chrono::milliseconds>(t0 - e.attemptAt).count();
-            // Unread: retry, but not every scan when a read keeps failing. Read: refresh after a while.
-            const bool stale = e.parsed && options.readMods &&
-                (e.parsed->modsRead ? sinceRead >= kRefreshAfterMs
-                                    : (!e.attempted || sinceAttempt >= kRetryFailedReadMs));
+            // Unread: at once. Read: refresh after a while. Not every scan when a read keeps failing.
+            const bool stale = e.parsed && (!e.attempted || sinceAttempt >= kRetryFailedReadMs) &&
+                               (!e.parsed->propsRead || sinceRead >= kRefreshAfterMs);
 
-            if (fresh || (options.readMods && hovered) || (stale && withinBudget)) {
-                // A new waystone always gets its cheap fields; its mods wait for budget.
-                const bool readMods = options.readMods && (hovered || withinBudget);
-                // The calibrator sees each waystone once, at its first mod read.
+            if (fresh || hovered || (stale && withinBudget)) {
+                // A new waystone always gets what its path tells; the rest waits for budget.
+                const bool read = hovered || withinBudget;
+                // The calibrator sees a waystone once per cache entry, at its first mods read.
                 const bool firstRead = fresh || !e.parsed->modsRead;
-                auto p = Parse(ctx, data, options, item, readMods, firstRead ? &calibrator : nullptr);
-                if (readMods) {
+                const auto started = Clock::now();
+                auto p = Parse(ctx, data, options, item, read, firstRead ? &calibrator : nullptr);
+                if (read) {
+                    readMs += MsSince(started);
                     ++reads;
                     e.attempted = true;
                     e.attemptAt = t0;
                 }
-                if (fresh || p->modsRead || !e.parsed->modsRead) {
+                if (fresh || p->propsRead || !e.parsed->propsRead) {
                     e.parsed = std::move(p);
                     e.readAt = t0;
                 }
             }
             e.lastSeenScan = scan;
-            if (options.readMods && !e.parsed->modsRead) ++stats.deferred;
+            if (!e.parsed->propsRead) ++stats.deferred;
 
             VisibleWaystone vw;
             vw.address = item.Address;
@@ -96,25 +95,25 @@ std::vector<VisibleWaystone> WaystoneScanner::Scan(const PluginSDK::Context* ctx
 
 std::shared_ptr<ParsedWaystone> WaystoneScanner::Parse(const PluginSDK::Context* ctx, const WaystoneData& data,
                                                        const ScanOptions& options,
-                                                       const PluginSDK::InventoryItem& item, bool readMods,
+                                                       const PluginSDK::InventoryItem& item, bool read,
                                                        StatKeyCalibrator* calibrator) {
     auto p = std::make_shared<ParsedWaystone>();
     p->sourcePath = item.Path;
     p->tier = ParseWaystoneTier(item.Path);
-    p->rarity = item.Rarity;
-    p->corrupted = item.IsCorrupted;
     p->generation = ++m_generation;
-    if (!readMods || item.Address == 0) return p;
+    if (!read) return p;
 
-    // An item that left the inventory since the publication reads as empty:
-    // probe it first so a stale address is never treated as "no mods".
-    if (ctx->Inventory.ReadItemBaseTypeName(item.Address).empty()) return p;
+    // The listing names no rarity, corruption or mods. This read is also the live check: it answers
+    // nothing for an address that is no item any more, and a record without an item level (every
+    // waystone has one) is a read that found no mods data, not a waystone without mods.
     const auto mods = ctx->Inventory.ReadItemMods(item.Address);
-    if (!mods.Valid) return p;
-    p->modsRead = true;
-    p->affixCount = static_cast<int>(mods.ExplicitMods.size());
+    if (!mods.Valid || mods.ItemLevel <= 0) return p;
+    p->propsRead = true;
     p->rarity = mods.Rarity;
     p->corrupted = mods.IsCorrupted;
+    if (!options.readMods) return p;
+    p->modsRead = true;
+    p->affixCount = static_cast<int>(mods.ExplicitMods.size());
 
     const auto& tracked = data.GeneratedStats();
     std::vector<bool> carried(tracked.size(), false);   // tracked stats the mods carry (any position)

@@ -1,6 +1,6 @@
 # Waystone Helper
 
-Current version: 1.4.9
+Current version: 1.5.0
 
 Requires POE2Fixer 364 or newer.
 

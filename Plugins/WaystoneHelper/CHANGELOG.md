@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- Badges appear without hovering, however many stash tabs you have visited.
+- Waystones that are not read yet no longer get the border of a rule.
+- Map stat keys moved by a game patch are found again by themselves.
+- The show/hide key works in the game while a text field of the separate menu window is still active.
+- A settings file that was locked at the start is not lost.
+
 ## 1.4.9
 
 - Path of Exile 2 patch 1.0.1: the waystone totals are right again. After the patch each badge could show the value of another total: pack size showed the item rarity, monster rarity showed the pack size, and so on.

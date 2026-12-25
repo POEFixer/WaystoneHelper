@@ -95,6 +95,9 @@
     <ClInclude Include="src\ui\TextUtil.h">
       <Filter>src\ui</Filter>
     </ClInclude>
+    <ClInclude Include="src\ui\OverlayHotkey.h">
+      <Filter>src\ui</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\POEFixer\plugin_sdk\PluginAbi.h">
       <Filter>sdk</Filter>
     </ClInclude>

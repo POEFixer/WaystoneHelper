@@ -51,8 +51,10 @@ private:
         std::shared_ptr<const WaystoneHelper::Score> score;
     };
 
-    // --- lifecycle / scanning (WaystonePlugin.cpp) ---
+    // WaystonePlugin.cpp
     void BindImGui() const;
+    void AdoptLoaded(WaystoneHelperConfig::LoadResult result);
+    void RetryUnreadSettings();
     void AdoptFrame(const WaystoneHelper::ScanFrame& frame);
     void ApplyCalibration();
     const Shown* FindHovered(float mx, float my) const;
@@ -68,7 +70,7 @@ private:
     void WriteDump();
     void Save();
 
-    // --- settings tab (ui/SettingsUi.cpp) ---
+    // ui/SettingsUi.cpp
     void DrawHeader();
     void DrawSectionOverlay();
     void DrawSectionMapStats();
@@ -87,6 +89,9 @@ private:
     // The file exists but could not be read or parsed: it is not written until the
     // player changes a setting (the host also saves every minute and on shutdown).
     bool m_writeBlocked = false;
+    // A file that could not be read (locked) is read again a few times until then.
+    int m_loadRetriesLeft = 0;
+    Clock::time_point m_loadRetryAt{};
     std::uint64_t m_settingsGeneration = 1;
     std::string m_settingsNote;          // English, for the log
     WaystoneHelperConfig::LoadNote m_settingsNoteKind = WaystoneHelperConfig::LoadNote::None;   // worded in the tab
@@ -133,7 +138,6 @@ private:
     DumpStatus m_dumpStatus = DumpStatus::None;
     int m_dumpCount = 0;
 
-    // Settings-tab state.
+    // Affix group id -> the search text of its picker in the settings tab.
     std::unordered_map<std::string, std::string> m_affixSearch;
-    int m_selectedTab = 0;
 };

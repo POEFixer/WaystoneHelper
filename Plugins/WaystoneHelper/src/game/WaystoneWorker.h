@@ -54,7 +54,7 @@ public:
     // Render thread, on every settings change (and once before Start).
     void SetOptions(const Options& options);
     // Render thread: drop the cached items (and the calibration evidence when asked)
-    // before the next scan, which then runs at once. Frames carry the epoch they
+    // before the next scan, which is then asked for at once. Frames carry the epoch they
     // were scanned in, so the caller can ignore frames from before the reset.
     void Reset(std::uint64_t epoch, bool resetCalibration);
     // Render thread, every DrawUI.
@@ -104,9 +104,12 @@ private:
     std::uint64_t m_workerEpoch = 0;
     std::uint64_t m_seq = 0;
     bool m_forceScan = true;
+    bool m_requestOut = false;          // the host was asked for the inventories; scan at m_scanDueAt
     std::size_t m_lastVisible = 0;
     double m_avgMs = 0.0;
-    Clock::time_point m_lastScan{};
+    Clock::time_point m_lastRequest{};
+    Clock::time_point m_scanDueAt{};
+    int m_faultsInARow = 0;             // ticks that faulted since the last completed scan
     Clock::time_point m_faultBackoffUntil{};
 };
 

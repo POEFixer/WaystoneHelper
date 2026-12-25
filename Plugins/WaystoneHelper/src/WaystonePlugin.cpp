@@ -3,6 +3,7 @@
 
 #include "game/WaystoneDataEmbedded.h"
 #include "ui/Overlay.h"
+#include "ui/OverlayHotkey.h"
 
 #include "../../../POEFixer/core/FileIO.h"
 #include "../../../POEFixer/plugin_sdk/PluginUi.h"
@@ -13,7 +14,7 @@
 POEFIXER_PLUGIN_INFO(
     "WaystoneHelper",
     "Waystone Helper",
-    "1.4.9",
+    "1.5.0",
     "Omer Faruk ARPA, POEFixer",
     "Marks waystones in your inventory and stash with affix-count, map-stat and affix-group badges, coloured borders by your own rules, and a hover breakdown.")
 
@@ -25,16 +26,14 @@ using WaystoneHelper::Score;
 
 namespace {
 constexpr int kRescoreIntervalMs = 50;   // settings edits redraw at this pace at most
+constexpr auto kLoadRetryEvery = std::chrono::seconds(2);   // a settings file that could not be read
+constexpr int kLoadRetries = 15;
 
 // The score's words in the program language (Words::translate).
 std::string TranslateWords(const char* key, WaystoneHelper::Words::Args args) {
     return PluginSDK::I18n::TrF(key, args);
 }
 }
-
-// ---------------------------------------------------------------------------
-// Lifecycle
-// ---------------------------------------------------------------------------
 
 void WaystonePlugin::BindImGui() const {
     if (ctx()->ImGuiContext) ImGui::SetCurrentContext(static_cast<ImGuiContext*>(ctx()->ImGuiContext));
@@ -52,10 +51,9 @@ void WaystonePlugin::OnEnable(bool) {
     WaystoneHelperConfig::LoadResult loadResult = WaystoneHelperConfig::LoadResult::Missing;
     m_settingsNote = m_settings.Load(DirectoryPath(), &loadResult, &m_settingsNoteKind);
     m_loaded = true;
-    m_writeBlocked = loadResult == WaystoneHelperConfig::LoadResult::Unreadable ||
-                     loadResult == WaystoneHelperConfig::LoadResult::Unparsable;
-    // Write a migrated file back once; an unusable file stays as it is.
-    m_dirty = !m_settingsNote.empty() && !m_writeBlocked;
+    AdoptLoaded(loadResult);
+    m_loadRetriesLeft = loadResult == WaystoneHelperConfig::LoadResult::Unreadable ? kLoadRetries : 0;
+    m_loadRetryAt = Clock::now() + kLoadRetryEvery;
 
     std::string text;
     text.reserve(WaystoneHelper::Embedded::kWaystoneDataSize);
@@ -71,8 +69,49 @@ void WaystonePlugin::OnEnable(bool) {
     m_toggleWasDown = false;
     m_areaCounter = ctx()->Game.GetAreaChangeCounter();
     m_worker.Start(ctx());
+}
+
+// After Settings::Load: what may be written, and the note for the log.
+void WaystonePlugin::AdoptLoaded(WaystoneHelperConfig::LoadResult result) {
+    m_writeBlocked = result == WaystoneHelperConfig::LoadResult::Unreadable ||
+                     result == WaystoneHelperConfig::LoadResult::Unparsable;
+    // Write a migrated file back once; an unusable file stays as it is.
+    m_dirty = !m_settingsNote.empty() && !m_writeBlocked;
     if (m_writeBlocked) ctx()->Log.Warn(("Waystone Helper: " + m_settingsNote).c_str());
     else if (!m_settingsNote.empty()) ctx()->Log.Info(("Waystone Helper: " + m_settingsNote).c_str());
+}
+
+// A settings file that was locked at the start (a backup, an antivirus scan) is read again
+// a few times, as long as the player has changed nothing.
+void WaystonePlugin::RetryUnreadSettings() {
+    if (m_loadRetriesLeft <= 0) return;
+    const auto now = Clock::now();
+    if (now < m_loadRetryAt) return;
+    m_loadRetryAt = now + kLoadRetryEvery;
+    --m_loadRetriesLeft;
+    WaystoneHelperConfig::Settings again;
+    WaystoneHelperConfig::LoadResult result = WaystoneHelperConfig::LoadResult::Missing;
+    WaystoneHelperConfig::LoadNote kind = WaystoneHelperConfig::LoadNote::None;
+    std::string note = again.Load(DirectoryPath(), &result, &kind);
+    if (result == WaystoneHelperConfig::LoadResult::Unreadable) {
+        if (m_loadRetriesLeft == 0)
+            ctx()->Log.Warn("Waystone Helper: settings.json is still unreadable; it is replaced only if you change a "
+                            "setting (it is kept as settings.json.unreadable then).");
+        return;
+    }
+    m_loadRetriesLeft = 0;
+    // Stat keys the calibrator found meanwhile are of this session's game: they stay.
+    if (m_settings.statAggregateKeys != WaystoneHelperConfig::StatAggregateKeys{})
+        again.statAggregateKeys = m_settings.statAggregateKeys;
+    m_settings = std::move(again);
+    m_settingsNote = std::move(note);
+    m_settingsNoteKind = kind;
+    if (result == WaystoneHelperConfig::LoadResult::Loaded)
+        ctx()->Log.Info("Waystone Helper: settings.json read on a later attempt.");
+    AdoptLoaded(result);
+    ++m_settingsGeneration;
+    PushOptions();
+    ResetScanState(true);
 }
 
 void WaystonePlugin::OnDisable() {
@@ -86,16 +125,9 @@ void WaystonePlugin::SaveSettings() {
 }
 
 void WaystonePlugin::Save() {
-    if (m_writeBlocked) {
-        m_dirty = false;   // nothing the player chose yet: leave the unreadable file alone
-        return;
-    }
-    if (m_settings.Save(DirectoryPath())) {
-        m_dirty = false;
-    } else {
-        m_dirty = false;   // do not retry every frame; the next edit tries again
-        ctx()->Log.Warn("Waystone Helper: could not write config/settings.json");
-    }
+    m_dirty = false;   // no retry every frame: the next edit or the host's save each minute tries again
+    if (m_writeBlocked) return;   // nothing the player chose yet: leave the unreadable file alone
+    if (!m_settings.Save(DirectoryPath())) ctx()->Log.Warn("Waystone Helper: could not write config/settings.json");
 }
 
 // What the worker needs from the settings; cheap, sent on every change.
@@ -123,7 +155,10 @@ void WaystonePlugin::ResetScanState(bool resetCalibration) {
 void WaystonePlugin::SettingsChanged(bool rereadItems, bool byPlayer) {
     ++m_settingsGeneration;
     m_dirty = true;
-    if (byPlayer) m_writeBlocked = false;
+    if (byPlayer) {
+        m_writeBlocked = false;
+        m_loadRetriesLeft = 0;   // the player's choice wins over a later read of the file
+    }
     PushOptions();
     if (rereadItems) ResetScanState(true);
 }
@@ -143,13 +178,10 @@ void WaystonePlugin::Rescore() {
     m_scoredGeneration = m_settingsGeneration;
 }
 
-// ---------------------------------------------------------------------------
-// Per frame
-// ---------------------------------------------------------------------------
-
 void WaystonePlugin::DrawUI() {
     if (!m_loaded || !ctx()->ImGuiContext) return;
     BindImGui();
+    RetryUnreadSettings();
 
     // The breakdown texts are built in the program language: re-score after a switch.
     const std::uint64_t textRevision = PluginSDK::I18n::Revision();
@@ -299,7 +331,11 @@ void WaystonePlugin::PollOverlayHotkey() {
     // state) or while the player types into a Fixer text field. Marking the key
     // as held also makes a freshly bound key wait for its release before it
     // toggles anything.
-    if (PluginUi::detail::CapturingId() != 0 || ImGui::GetIO().WantTextInput || MenuWantsTextInput()) {
+    const bool field = ImGui::GetIO().WantTextInput || MenuWantsTextInput();
+    // The game's own window, not Game.IsForeground(): that counts POEFixer's windows as the game.
+    const HWND game = field ? ctx()->Game.GetGameWindow() : nullptr;
+    const bool inGame = game && ::GetForegroundWindow() == game;
+    if (PluginUi::IsCapturingHotkey() || WaystoneHelper::TypingBlocksHotkey(field, inGame)) {
         m_toggleWasDown = true;
         return;
     }

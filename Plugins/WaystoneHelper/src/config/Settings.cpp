@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -46,6 +47,14 @@ std::string GetString(const json& o, const char* key, const std::string& def) {
     return (it != o.end() && it->is_string()) ? it->get<std::string>() : def;
 }
 
+// The number of an id MakeId gave out ("g12" -> 12); 0 for any other id.
+long long IdNumber(const std::string& id) {
+    long long n = 0;
+    if (id.size() < 2 || id.size() > 16) return 0;
+    const auto [end, error] = std::from_chars(id.data() + 1, id.data() + id.size(), n);
+    return error == std::errc() && end == id.data() + id.size() && n > 0 ? n : 0;
+}
+
 // Cuts at a UTF-8 character boundary.
 void TruncateUtf8(std::string& s, std::size_t maxBytes) {
     if (s.size() <= maxBytes) return;
@@ -74,6 +83,24 @@ std::vector<std::string> StringVecFromJson(const json& o, const char* key) {
         out.push_back(std::move(s));
     }
     return out;
+}
+
+// The settings file beside itself under another name, for the player.
+void KeepCopy(const std::filesystem::path& file, const wchar_t* suffix) {
+    auto copy = file;
+    copy += suffix;
+    std::error_code ec;
+    std::filesystem::copy_file(file, copy, std::filesystem::copy_options::overwrite_existing, ec);
+}
+
+// Renames the file that could not be read to settings.json.unreadable, so a new one replaces nothing. False while it
+// is still there: then nothing may be written.
+bool MoveAside(const std::filesystem::path& file) {
+    std::filesystem::path aside = file;
+    aside += L".unreadable";
+    if (::MoveFileExW(file.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    const DWORD error = ::GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
 }
 
 bool ReadFile(const std::filesystem::path& path, std::string& out) {
@@ -142,6 +169,8 @@ void Settings::ResetDisplay() {
     fresh.borderRules = std::move(borderRules);
     fresh.nextId = nextId;
     fresh.readMods = readMods;
+    fresh.m_fileText = std::move(m_fileText);
+    fresh.m_fileUnread = m_fileUnread;
     *this = std::move(fresh);
 }
 
@@ -152,16 +181,10 @@ std::string Settings::Load(const std::filesystem::path& pluginDir, LoadResult* r
     LoadNote unusedNote = LoadNote::None;
     LoadNote& kind = noteKind ? *noteKind : unusedNote;
     kind = LoadNote::None;
+    m_fileText.clear();
+    m_fileUnread = false;
     const auto path = SettingsPath(pluginDir);
     std::error_code ec;
-    // Keep an unusable file for the player instead of letting a later save replace it.
-    auto keepCopy = [&]() {
-        auto bad = path;
-        bad += L".bad";
-        std::error_code copyEc;
-        return std::filesystem::copy_file(path, bad, std::filesystem::copy_options::overwrite_existing, copyEc) &&
-               !copyEc;
-    };
     const bool exists = std::filesystem::exists(path, ec);
     if (!exists && !ec) return {};   // first start
 
@@ -169,22 +192,23 @@ std::string Settings::Load(const std::filesystem::path& pluginDir, LoadResult* r
     if (!exists || !ReadFile(path, text)) {
         // Locked by another program, no access to the folder: the file is probably fine.
         res = LoadResult::Unreadable;
-        const bool kept = keepCopy();
-        kind = kept ? LoadNote::UnreadableKept : LoadNote::Unreadable;
-        return kept ? "settings.json could not be read (a copy was kept as settings.json.bad): defaults are "
-                      "used, and the file is left alone until you change a setting."
-                    : "settings.json could not be read: defaults are used, and the file is left alone until "
-                      "you change a setting.";
+        kind = LoadNote::Unreadable;
+        m_fileUnread = true;
+        return "settings.json could not be read: defaults are used, and the file is left alone until you "
+               "change a setting.";
     }
     json j = json::parse(text, nullptr, false);
     if (j.is_discarded() || !j.is_object()) {
         res = LoadResult::Unparsable;
-        keepCopy();
+        KeepCopy(path, L".bad");
         kind = LoadNote::Damaged;
         return "settings.json was damaged (kept as settings.json.bad): defaults are used, and the file is left "
                "alone until you change a setting.";
     }
     res = LoadResult::Loaded;
+    // The text as it is on the disk, not as Save would write it: a file from an older version differs
+    // then and is written back once.
+    m_fileText = std::move(text);
 
     std::string note;
     const int version = static_cast<int>(GetInt(j, "config_version", 1));
@@ -205,8 +229,8 @@ std::string Settings::Load(const std::filesystem::path& pluginDir, LoadResult* r
     toggleOverlayVk      = GetIntClamped(j, "toggle_overlay_vk", toggleOverlayVk, 0, 254);
 
     scanIntervalMs   = GetIntClamped(j, "scan_interval_ms", scanIntervalMs, kScanIntervalMinMs, kScanIntervalMaxMs);
-    // 1.x saved its 650 ms default into every file; the refresh is cheap now, so
-    // an untouched old default moves to the new one.
+    // Files of config version 1 hold the old 650 ms default whether the player chose it or not: it
+    // becomes today's default.
     if (version < 2 && scanIntervalMs == 650) scanIntervalMs = kScanIntervalDefault;
     targetAffixCount = GetIntClamped(j, "target_affix_count", targetAffixCount, kTargetAffixMin, kTargetAffixMax);
     borderThickness  = GetIntClamped(j, "border_thickness", borderThickness, kBorderThicknessMin, kBorderThicknessMax);
@@ -222,9 +246,9 @@ std::string Settings::Load(const std::filesystem::path& pluginDir, LoadResult* r
         ColorFromJson(*c, "badge_background", badgeBackgroundColor);
     }
 
-    // Only keys saved by a release with the same defaults are read. A release for another game version
-    // (or one before 1.4.9, which saved no release_defaults) left keys that name other stats now, often
-    // a tracked neighbour, which the calibrator would confirm: this release's defaults replace them.
+    // Only keys saved by a release with the same defaults are read. Those of a release for another game
+    // version (or before 1.4.9, without release_defaults) name other stats now, often a tracked
+    // neighbour, which the calibrator needs several waystones to tell from the right one.
     if (auto k = j.find("stat_aggregate_keys");
         k != j.end() && k->is_object() && k->value("release_defaults", json()) == ReleaseDefaultKeys()) {
         auto key = [&](const char* name, int def) { return GetIntClamped(*k, name, def, 0, 1 << 24); };
@@ -306,7 +330,10 @@ std::string Settings::Load(const std::filesystem::path& pluginDir, LoadResult* r
     }
 
     nextId = std::max<long long>(1, GetInt(j, "next_id", nextId));
-    // Ids must be unique and present (the editors key their state on them).
+    // Ids must be unique and present (the editors key their state on them), and MakeId must not give
+    // out one the file already has: a hand-edited or old file may lack next_id.
+    for (const auto& g : affixGroups) nextId = std::max(nextId, IdNumber(g.id) + 1);
+    for (const auto& r : borderRules) nextId = std::max(nextId, IdNumber(r.id) + 1);
     std::vector<std::string> seen;
     auto fixId = [&](std::string& id, const char* prefix) {
         if (id.empty() || std::find(seen.begin(), seen.end(), id) != seen.end()) id = MakeId(prefix);
@@ -317,87 +344,95 @@ std::string Settings::Load(const std::filesystem::path& pluginDir, LoadResult* r
     return note;
 }
 
+std::string Settings::ToJson() const {
+    json j;
+    j["config_version"] = kConfigVersion;
+    j["highlight_important_affixes"] = highlightImportantAffixes;
+    j["highlight_monster_effectiveness"] = highlightMonsterEffectiveness;
+    j["highlight_item_rarity"] = highlightItemRarity;
+    j["highlight_monster_pack_size"] = highlightMonsterPackSize;
+    j["highlight_monster_rarity"] = highlightMonsterRarity;
+    j["highlight_waystone_drop_chance"] = highlightWaystoneDropChance;
+    j["show_affix_count_badge"] = showAffixCountBadge;
+    j["enable_affix_groups"] = enableAffixGroups;
+    j["show_affix_group_badges"] = showAffixGroupBadges;
+    j["border_enabled"] = borderEnabled;
+    j["hide_when_hovered"] = hideWhenHovered;
+    j["show_hover_breakdown"] = showHoverBreakdown;
+    j["read_mods"] = readMods;
+    j["toggle_overlay_vk"] = toggleOverlayVk;
+    j["scan_interval_ms"] = scanIntervalMs;
+    j["target_affix_count"] = targetAffixCount;
+    j["border_thickness"] = borderThickness;
+    j["badge_scale"] = badgeScale;
+
+    json colors;
+    colors["affix_count"] = ColorToJson(affixCountBadgeColor);
+    colors["monster_effectiveness"] = ColorToJson(monsterEffectivenessColor);
+    colors["item_rarity"] = ColorToJson(itemRarityColor);
+    colors["monster_pack_size"] = ColorToJson(monsterPackSizeColor);
+    colors["monster_rarity"] = ColorToJson(monsterRarityColor);
+    colors["waystone_drop_chance"] = ColorToJson(waystoneDropChanceColor);
+    colors["badge_background"] = ColorToJson(badgeBackgroundColor);
+    j["colors"] = std::move(colors);
+
+    json keys;
+    keys["monster_effectiveness"] = statAggregateKeys.monsterEffectiveness;
+    keys["item_rarity"] = statAggregateKeys.itemRarity;
+    keys["pack_size"] = statAggregateKeys.packSize;
+    keys["monster_rarity"] = statAggregateKeys.monsterRarity;
+    keys["waystone_drop_chance"] = statAggregateKeys.waystoneDropChance;
+    keys["release_defaults"] = ReleaseDefaultKeys();
+    j["stat_aggregate_keys"] = std::move(keys);
+
+    json groups = json::array();
+    for (const auto& g : affixGroups) {
+        json e;
+        e["id"] = g.id;
+        e["name"] = g.name;
+        e["enabled"] = g.enabled;
+        e["min_matched"] = g.minMatched;
+        e["color"] = ColorToJson(g.color);
+        e["selected_affix_ids"] = g.selectedAffixIds;
+        groups.push_back(std::move(e));
+    }
+    j["affix_groups"] = std::move(groups);
+
+    json rules = json::array();
+    for (const auto& r : borderRules) {
+        json e;
+        e["id"] = r.id;
+        e["name"] = r.name;
+        e["enabled"] = r.enabled;
+        e["color"] = ColorToJson(r.color);
+        json sm = json::object();
+        for (const auto& kv : r.statMins)
+            if (kv.second > 0) sm[kv.first] = kv.second;
+        e["stat_mins"] = std::move(sm);
+        e["min_tier"] = r.minTier;
+        e["min_affixes"] = r.minAffixes;
+        e["corrupted"] = r.corrupted;
+        e["rarity"] = r.rarity;
+        rules.push_back(std::move(e));
+    }
+    j["border_rules"] = std::move(rules);
+    j["next_id"] = nextId;
+    return j.dump(2, ' ', false, json::error_handler_t::replace);
+}
+
 bool Settings::Save(const std::filesystem::path& pluginDir) const {
     if (pluginDir.empty()) return false;
     try {
+        std::string text = ToJson();
+        if (text == m_fileText) return true;
+        const auto path = SettingsPath(pluginDir);
         std::error_code ec;
-        std::filesystem::create_directories(pluginDir / "config", ec);
-
-        json j;
-        j["config_version"] = kConfigVersion;
-        j["highlight_important_affixes"] = highlightImportantAffixes;
-        j["highlight_monster_effectiveness"] = highlightMonsterEffectiveness;
-        j["highlight_item_rarity"] = highlightItemRarity;
-        j["highlight_monster_pack_size"] = highlightMonsterPackSize;
-        j["highlight_monster_rarity"] = highlightMonsterRarity;
-        j["highlight_waystone_drop_chance"] = highlightWaystoneDropChance;
-        j["show_affix_count_badge"] = showAffixCountBadge;
-        j["enable_affix_groups"] = enableAffixGroups;
-        j["show_affix_group_badges"] = showAffixGroupBadges;
-        j["border_enabled"] = borderEnabled;
-        j["hide_when_hovered"] = hideWhenHovered;
-        j["show_hover_breakdown"] = showHoverBreakdown;
-        j["read_mods"] = readMods;
-        j["toggle_overlay_vk"] = toggleOverlayVk;
-        j["scan_interval_ms"] = scanIntervalMs;
-        j["target_affix_count"] = targetAffixCount;
-        j["border_thickness"] = borderThickness;
-        j["badge_scale"] = badgeScale;
-
-        json colors;
-        colors["affix_count"] = ColorToJson(affixCountBadgeColor);
-        colors["monster_effectiveness"] = ColorToJson(monsterEffectivenessColor);
-        colors["item_rarity"] = ColorToJson(itemRarityColor);
-        colors["monster_pack_size"] = ColorToJson(monsterPackSizeColor);
-        colors["monster_rarity"] = ColorToJson(monsterRarityColor);
-        colors["waystone_drop_chance"] = ColorToJson(waystoneDropChanceColor);
-        colors["badge_background"] = ColorToJson(badgeBackgroundColor);
-        j["colors"] = std::move(colors);
-
-        json keys;
-        keys["monster_effectiveness"] = statAggregateKeys.monsterEffectiveness;
-        keys["item_rarity"] = statAggregateKeys.itemRarity;
-        keys["pack_size"] = statAggregateKeys.packSize;
-        keys["monster_rarity"] = statAggregateKeys.monsterRarity;
-        keys["waystone_drop_chance"] = statAggregateKeys.waystoneDropChance;
-        keys["release_defaults"] = ReleaseDefaultKeys();
-        j["stat_aggregate_keys"] = std::move(keys);
-
-        json groups = json::array();
-        for (const auto& g : affixGroups) {
-            json e;
-            e["id"] = g.id;
-            e["name"] = g.name;
-            e["enabled"] = g.enabled;
-            e["min_matched"] = g.minMatched;
-            e["color"] = ColorToJson(g.color);
-            e["selected_affix_ids"] = g.selectedAffixIds;
-            groups.push_back(std::move(e));
-        }
-        j["affix_groups"] = std::move(groups);
-
-        json rules = json::array();
-        for (const auto& r : borderRules) {
-            json e;
-            e["id"] = r.id;
-            e["name"] = r.name;
-            e["enabled"] = r.enabled;
-            e["color"] = ColorToJson(r.color);
-            json sm = json::object();
-            for (const auto& kv : r.statMins)
-                if (kv.second > 0) sm[kv.first] = kv.second;
-            e["stat_mins"] = std::move(sm);
-            e["min_tier"] = r.minTier;
-            e["min_affixes"] = r.minAffixes;
-            e["corrupted"] = r.corrupted;
-            e["rarity"] = r.rarity;
-            rules.push_back(std::move(e));
-        }
-        j["border_rules"] = std::move(rules);
-        j["next_id"] = nextId;
-
-        const std::string text = j.dump(2, ' ', false, json::error_handler_t::replace);
-        return FileIO::AtomicWrite(SettingsPath(pluginDir), text);
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (m_fileUnread && !MoveAside(path)) return false;
+        if (!FileIO::AtomicWrite(path, text)) return false;
+        m_fileText = std::move(text);
+        m_fileUnread = false;
+        return true;
     } catch (...) {
         return false;
     }

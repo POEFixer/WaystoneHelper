@@ -1,7 +1,6 @@
 #pragma once
 // Waystone Helper settings, stored as config/settings.json in the plugin folder.
-// The file format is the one Waystone Helper 1.x wrote, so existing settings
-// carry over; it is written atomically and a damaged file falls back to defaults.
+// The keys are those of the original plugin: files of its versions still load.
 
 #include "../game/WaystoneData.h"
 
@@ -59,11 +58,10 @@ struct BorderRule {
     }
 };
 
-// The game's numeric keys of the tracked stats in an item's aggregated stats
-// (Stats.dat row + 1). They move when a patch inserts Stats.dat rows; the plugin
-// re-detects them from the waystones it sees (StatKeyCalibrator). The defaults are re-derived
-// by Stats.dat Id (StatIds) after each patch (tools/plugin_stat_ids/check.py holds them to the
-// table): PoE2 1.0.1 (23.12.2026 unpack) rows 8102..8106 (8101..8105 on 1.0).
+// The game's numeric keys of the tracked stats in an item's aggregated stats (Stats.dat row + 1), the
+// defaults of PoE2 1.0.1 (23.12.2026 unpack). They move when a patch inserts Stats.dat rows: the plugin
+// re-detects them from the waystones it sees (StatKeyCalibrator), and the defaults are re-derived by
+// Stats.dat Id (StatIds) after each patch (tools/plugin_stat_ids/check.py holds them to the table).
 struct StatAggregateKeys {
     static constexpr int kDefaultMonsterEffectiveness = 8106;
     static constexpr int kDefaultItemRarity           = 8103;
@@ -82,7 +80,6 @@ struct StatAggregateKeys {
     bool operator==(const StatAggregateKeys&) const = default;
 };
 
-// What Settings::Load found.
 enum class LoadResult {
     Loaded,      // the file was read and applied
     Missing,     // no file yet (first start): defaults
@@ -94,10 +91,9 @@ enum class LoadResult {
 // program language (the returned text is English, for the log).
 enum class LoadNote {
     None,
-    UnreadableKept,   // could not be read, a copy was kept as settings.json.bad
-    Unreadable,       // could not be read, no copy
+    Unreadable,       // could not be read (locked, no access)
     Damaged,          // not JSON, kept as settings.json.bad
-    LegacyBorder,     // the single border of a 1.x file became the border group "Border"
+    LegacyBorder,     // the single border of a file from before 1.3 became the border group "Border"
 };
 
 struct Settings {
@@ -119,7 +115,6 @@ struct Settings {
     bool borderEnabled        = true;
     int  borderThickness      = 3;
 
-    // Overlay behaviour.
     bool  hideWhenHovered    = true;
     bool  showHoverBreakdown = true;
     bool  readMods           = true;
@@ -156,13 +151,21 @@ struct Settings {
         return pluginDir / "config" / "settings.json";
     }
 
-    // Missing, unreadable or damaged file: defaults (an unreadable or damaged file is
-    // kept as settings.json.bad when it can be copied; the caller should not write the
-    // file again until the player changes a setting). Returns a one-line note when
-    // something was migrated or repaired, else ""; `result` says what was found and
-    // `note` which note was returned.
+    // Missing, unreadable or damaged file: defaults (a damaged one is copied to settings.json.bad).
+    // The caller must not write over an unreadable or damaged file until the player changes a
+    // setting: Save does not check that. Returns a one-line note when the file was unusable or
+    // migrated, else ""; `result` and `note` say which.
     std::string Load(const std::filesystem::path& pluginDir, LoadResult* result = nullptr, LoadNote* note = nullptr);
+    // Writes the file when its text differs from what the last Load read or the last Save
+    // wrote (the host asks for a save every minute). Before it replaces a file Load could
+    // not read it keeps a copy, settings.json.unreadable. False when it could not write.
     bool Save(const std::filesystem::path& pluginDir) const;
+
+private:
+    std::string ToJson() const;
+
+    mutable std::string m_fileText;      // the file as last read or written; "" = write it
+    mutable bool m_fileUnread = false;   // Load found a file it could not read
 };
 
 }  // namespace WaystoneHelperConfig

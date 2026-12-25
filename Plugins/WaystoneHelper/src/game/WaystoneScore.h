@@ -1,9 +1,7 @@
 #pragma once
-// What one waystone shows under the current settings: badges, border, and the
-// lines of the hover breakdown. Computed once per scan (or when the settings or
-// the program language change), never per frame, on the render thread; the
-// overlay only draws the strings built here. The breakdown is worded through
-// Words: the plugin passes its translations, the tests pass nothing and get keys.
+// What one waystone shows under the current settings: badges, border, and the lines of the hover
+// breakdown. Computed on the render thread when the item was read again or the settings or the
+// program language changed, never per frame; the overlay only draws the strings built here.
 
 #include "WaystoneData.h"
 #include "WaystoneScanner.h"
@@ -39,7 +37,6 @@ struct GroupMatch {
     float color[4] = {1.f, 1.f, 1.f, 1.f};
     int matched = 0;
     int selected = 0;
-    std::vector<std::string> matchedLabels;
 
     std::string BadgeLabel() const {
         if (selected <= 1) return std::to_string(matched);
@@ -124,10 +121,7 @@ inline std::vector<GroupMatch> EvaluateGroups(const WaystoneHelperConfig::Settin
             const Affix* a = data.FindAffix(affixId);
             if (!a) continue;
             ++gm.selected;
-            if (AffixPresent(*a, t.matchKeys)) {
-                ++gm.matched;
-                gm.matchedLabels.push_back(a->Short);
-            }
+            if (AffixPresent(*a, t.matchKeys)) ++gm.matched;
         }
         if (gm.selected > 0 && gm.matched >= g.minMatched) out.push_back(std::move(gm));
     }
@@ -142,7 +136,9 @@ inline bool RuleHasConditions(const WaystoneHelperConfig::BorderRule& r) {
     return false;
 }
 
-// True when the waystone meets every condition of the rule; `met` lists them.
+// True when the waystone meets every condition of the rule; `met` lists them. A
+// condition on something not read yet is not met: an unread waystone is neither
+// "Normal" nor "not corrupted".
 inline bool RuleMatches(const WaystoneHelperConfig::BorderRule& r, const WaystoneData& data,
                         const ParsedWaystone& t, std::vector<std::string>& met, const Words& w = Words{}) {
     met.clear();
@@ -168,14 +164,14 @@ inline bool RuleMatches(const WaystoneHelperConfig::BorderRule& r, const Wayston
                                                         { "min", std::to_string(r.minAffixes) } }));
     }
     if (r.corrupted == WaystoneHelperConfig::kCorruptedOnly) {
-        if (!t.corrupted) return false;
+        if (!t.propsRead || !t.corrupted) return false;
         met.push_back(w.Tr("breakdown_corrupted"));
     } else if (r.corrupted == WaystoneHelperConfig::kCorruptedNever) {
-        if (t.corrupted) return false;
+        if (!t.propsRead || t.corrupted) return false;
         met.push_back(w.Tr("breakdown_not_corrupted"));
     }
     if (r.rarity >= 0) {
-        if (t.rarity != r.rarity) return false;
+        if (!t.propsRead || t.rarity != r.rarity) return false;
         met.push_back(RarityText(w, t.rarity));
     }
     return true;
@@ -197,14 +193,17 @@ inline Score Evaluate(const WaystoneHelperConfig::Settings& s, const WaystoneDat
 
     if (!title.empty()) line(title, kWhite);
     {
-        std::string info = t.tier > 0 ? w.TrF("breakdown_tier", { { "tier", std::to_string(t.tier) } }) + "  \xC2\xB7  "
-                                      : std::string();
-        info += RarityText(w, t.rarity);
-        if (t.corrupted) info += "  \xC2\xB7  " + w.Tr("breakdown_corrupted");
-        line(std::move(info), kMuted);
+        std::string info;
+        const auto add = [&](const std::string& part) {
+            if (!info.empty()) info += "  \xC2\xB7  ";
+            info += part;
+        };
+        if (t.tier > 0) add(w.TrF("breakdown_tier", { { "tier", std::to_string(t.tier) } }));
+        if (t.propsRead) add(RarityText(w, t.rarity));
+        if (t.propsRead && t.corrupted) add(w.Tr("breakdown_corrupted"));
+        if (!info.empty()) line(std::move(info), kMuted);
     }
 
-    // Affix count.
     if (t.modsRead) {
         const bool reached = t.affixCount >= s.targetAffixCount;
         e.hasAffixCountBadge = s.showAffixCountBadge && reached;
@@ -219,7 +218,7 @@ inline Score Evaluate(const WaystoneHelperConfig::Settings& s, const WaystoneDat
         line(s.readMods ? w.Tr("breakdown_reading_mods") : w.Tr("breakdown_reading_off"), kMuted);
     }
 
-    // Map-stat badges (all present stats are listed in the breakdown).
+    // The breakdown lists every stat present; a badge only those switched on.
     bool statHeader = false;
     for (const auto& g : data.GeneratedStats()) {
         auto it = t.statValues.find(g.statId);
@@ -237,7 +236,6 @@ inline Score Evaluate(const WaystoneHelperConfig::Settings& s, const WaystoneDat
         }
     }
 
-    // Affix groups.
     if (s.enableAffixGroups && t.modsRead) {
         const auto groups = EvaluateGroups(s, data, t, w);
         e.groupMatched = !groups.empty();
@@ -253,7 +251,7 @@ inline Score Evaluate(const WaystoneHelperConfig::Settings& s, const WaystoneDat
         }
     }
 
-    // Border: the first enabled group whose conditions all hold.
+    // The first enabled border group whose conditions all hold wins.
     if (s.borderEnabled) {
         std::vector<std::string> met;
         for (const auto& r : s.borderRules) {

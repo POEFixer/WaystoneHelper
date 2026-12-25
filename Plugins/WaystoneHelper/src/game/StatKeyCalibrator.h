@@ -6,6 +6,14 @@
 //
 // Per stat: keys seen with a value on every waystone that carries the stat,
 // minus keys seen on any waystone that does not carry it. One key left = found.
+//
+// The tracked keys are neighbouring rows, so after a patch a stale key usually names
+// another tracked stat and still finds a value on many waystones. A key is therefore
+// judged by what contradicts it, never by a hit alone: it is absent on waystones whose
+// mods carry the stat, or present on waystones whose mods do not.
+//
+// Observations count readings, not waystones: after an area change the plugin reads
+// the waystones in the bag anew and they are observed again.
 // Pure logic (no SDK, no ImGui) so a standalone test can drive it.
 
 #include <cstddef>
@@ -19,7 +27,8 @@ class StatKeyCalibrator {
 public:
     enum class Status { Unknown, Confirmed, Stale };
 
-    // Observations of a stat before a stale configured key may be replaced.
+    // Contradictions before a configured key counts as stale. Twice as many for a key
+    // that also matched: one wrong row of the mod table must not unseat a right key.
     static constexpr int kMinEvidence = 3;
 
     void Reset(std::size_t statCount) {
@@ -27,10 +36,9 @@ public:
         m_observedItems = 0;
     }
 
-    std::size_t StatCount() const { return m_stats.size(); }
     int ObservedItems() const { return m_observedItems; }
 
-    // One waystone, once: present[i] = its mods carry tracked stat i;
+    // One reading of a waystone: present[i] = its mods carry tracked stat i;
     // aggregated = its {key, value} pairs; configured[i] = the key in use (0 = none).
     void Observe(const std::vector<bool>& present,
                  const std::vector<std::pair<int, int>>& aggregated,
@@ -43,9 +51,10 @@ public:
         for (std::size_t i = 0; i < m_stats.size(); ++i) {
             State& s = m_stats[i];
             const int key = i < configured.size() ? configured[i] : 0;
+            const bool found = key != 0 && keys.count(key) != 0;
             if (present[i]) {
                 ++s.observations;
-                if (key != 0 && keys.count(key)) ++s.configuredHits;
+                if (found) ++s.configuredHits;
                 else ++s.configuredMisses;
                 if (!s.seeded) {
                     s.candidates = keys;
@@ -55,6 +64,7 @@ public:
                         it = keys.count(*it) ? std::next(it) : s.candidates.erase(it);
                 }
             } else {
+                if (found) ++s.configuredForeign;
                 s.excluded.insert(keys.begin(), keys.end());
             }
         }
@@ -75,15 +85,16 @@ public:
     Status StatusOf(std::size_t i) const {
         if (i >= m_stats.size()) return Status::Unknown;
         const State& s = m_stats[i];
-        if (s.configuredHits > 0) return Status::Confirmed;
-        if (s.configuredMisses >= kMinEvidence) return Status::Stale;
+        const int need = s.configuredHits > 0 ? 2 * kMinEvidence : kMinEvidence;
+        if (s.configuredMisses >= need || s.configuredForeign >= need) return Status::Stale;
+        if (s.configuredHits > 0 && s.configuredMisses == 0 && s.configuredForeign == 0) return Status::Confirmed;
         return Status::Unknown;
     }
 
     int Observations(std::size_t i) const { return i < m_stats.size() ? m_stats[i].observations : 0; }
 
-    // The key to switch stat i to: the configured key never matched in enough
-    // waystones and the evidence names exactly one other key. 0 = keep it.
+    // The key to switch stat i to: enough waystones contradict the configured key
+    // and the evidence names exactly one other key. 0 = keep it.
     int Replacement(std::size_t i, int configured) const {
         if (StatusOf(i) != Status::Stale) return 0;
         const int k = Detected(i);
@@ -94,8 +105,9 @@ private:
     struct State {
         bool seeded = false;
         int observations = 0;
-        int configuredHits = 0;
-        int configuredMisses = 0;
+        int configuredHits = 0;      // the mods carry the stat, the configured key has a value
+        int configuredMisses = 0;    // they carry it, the key has none
+        int configuredForeign = 0;   // they do not carry it, the key has one
         std::set<int> candidates;
         std::set<int> excluded;
     };

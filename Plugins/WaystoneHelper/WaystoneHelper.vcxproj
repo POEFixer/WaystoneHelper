@@ -119,6 +119,7 @@
     <ClInclude Include="src\game\WaystoneWorker.h" />
     <ClInclude Include="src\ui\Overlay.h" />
     <ClInclude Include="src\ui\TextUtil.h" />
+    <ClInclude Include="src\ui\OverlayHotkey.h" />
     <ClInclude Include="..\..\POEFixer\plugin_sdk\PluginAbi.h" />
     <ClInclude Include="..\..\POEFixer\plugin_sdk\PluginSDK.h" />
     <ClInclude Include="..\..\POEFixer\plugin_sdk\PluginUi.h" />

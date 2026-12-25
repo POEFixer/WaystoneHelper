@@ -1,9 +1,5 @@
-// Waystone Helper settings tab, built on the plugin UI kit (PluginUi.h) like the
-// Health Bars / Atlas tabs: a status card, sub-tabs of padded cards (one
-// measured label column per card, controls capped at ~15 em, wrapped tooltips,
-// dimmed dependents), and a collapsed Diagnostics card at the bottom.
-// Every text is a key of lang/en.json, looked up here in the program language
-// (PluginI18n) every frame; the affix labels are "affix_<id>" keys.
+// Waystone Helper settings tab, drawn with the plugin UI kit (PluginUi.h). Every text is a key of
+// lang/en.json, looked up here in the program language (PluginI18n) every frame.
 
 #include "../WaystonePlugin.h"
 #include "TextUtil.h"
@@ -47,8 +43,7 @@ std::string IconLabel(const char* icon, std::string_view text, const char* id) {
     return std::string(icon) + "  " + std::string(text) + "###" + id;
 }
 
-// Marks where a slider's own number goes in a translated text (a TrF argument); NumberFormat
-// turns the first mark into the conversion (TextUtil.h).
+// The TrF argument for a slider's own number (NumberFormat, TextUtil.h).
 constexpr const char* kValue = WaystoneHelper::kNumberMark;
 using WaystoneHelper::NumberFormat;
 
@@ -110,7 +105,6 @@ std::string FirstLine(const std::string& label) {
     return cut == std::string::npos ? label : label.substr(0, cut);
 }
 
-// One-line summary of a border group's conditions.
 std::string RuleSummary(const WaystoneHelperConfig::BorderRule& r, const WaystoneHelper::WaystoneData& data) {
     std::string s;
     auto add = [&](const std::string& part) {
@@ -130,7 +124,6 @@ std::string RuleSummary(const WaystoneHelperConfig::BorderRule& r, const Wayston
     return s;
 }
 
-// Width of the move / delete buttons of a group title row.
 float GroupRowButtonsWidth() {
     return Ui::ButtonWidth(ICON_FA_CHEVRON_UP) + Ui::ButtonWidth(ICON_FA_CHEVRON_DOWN) +
            Ui::ButtonWidth(ICON_FA_TRASH_CAN) + ImGui::GetStyle().ItemSpacing.x * 2.0f;
@@ -198,7 +191,6 @@ std::string FitWithEllipsis(const std::string& text, float maxW) {
     return out + "...";
 }
 
-// Text that wraps at the right edge of the current region.
 void WrappedDisabled(const std::string& text) {
     ImGui::PushStyleColor(ImGuiCol_Text, Ui::Colors().TextDisabled);
     ImGui::PushTextWrapPos(0.0f);
@@ -209,14 +201,11 @@ void WrappedDisabled(const std::string& text) {
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// Tab
-// ---------------------------------------------------------------------------
-
 void WaystonePlugin::DrawSettings() {
     if (!m_loaded || !ctx()->ImGuiContext) return;
     BindImGui();
-    m_menuContext = ImGui::GetCurrentContext();   // see PollOverlayHotkey
+    RetryUnreadSettings();
+    m_menuContext = ImGui::GetCurrentContext();   // see MenuWantsTextInput
     // ImGui 1.93 keeps its word-wrap character classes in a per-DLL static that
     // only the copy which builds the font atlas initialises (the host's). This
     // DLL's copy wraps our text, so set it up here (idempotent, one check).
@@ -269,7 +258,6 @@ void WaystonePlugin::DrawSettings() {
     if (m_dirty && !ImGui::IsAnyItemActive()) Save();
 }
 
-// Status card: what the plugin does, whether the overlay is shown, Reset display.
 void WaystonePlugin::DrawHeader() {
     Ui::BeginCard("##status");
     Ui::Heading(ICON_FA_MAP, I18n::Tr("header_title"), I18n::Tr("header_help"));
@@ -301,10 +289,6 @@ void WaystonePlugin::DrawHeader() {
     }
     Ui::EndCard();
 }
-
-// ---------------------------------------------------------------------------
-// Display tab
-// ---------------------------------------------------------------------------
 
 void WaystonePlugin::DrawSectionOverlay() {
     auto& s = m_settings;
@@ -415,10 +399,6 @@ void WaystonePlugin::DrawSectionMapStats() {
     if (changed) SettingsChanged(false);
 }
 
-// ---------------------------------------------------------------------------
-// Border groups
-// ---------------------------------------------------------------------------
-
 void WaystonePlugin::DrawSectionBorders() {
     auto& s = m_settings;
     bool changed = false;
@@ -465,7 +445,6 @@ bool WaystonePlugin::DrawBorderRule(int index, int count) {
     ImGui::PushID(r.id.c_str());
     Ui::BeginCard("##rule");
 
-    // Title row: on/off, colour, name, move and delete.
     changed |= ImGui::Checkbox("##enabled", &r.enabled);
     Ui::Tip(I18n::Tr("group_enabled_tip"));
     ImGui::SameLine();
@@ -551,10 +530,6 @@ bool WaystonePlugin::DrawBorderRule(int index, int count) {
     if (changed || structural) SettingsChanged(false);
     return structural;
 }
-
-// ---------------------------------------------------------------------------
-// Affix groups
-// ---------------------------------------------------------------------------
 
 void WaystonePlugin::DrawSectionAffixGroups() {
     auto& s = m_settings;
@@ -713,10 +688,6 @@ void WaystonePlugin::DrawAffixPicker(WaystoneHelperConfig::AffixGroup& g) {
     ImGui::EndChild();
 }
 
-// ---------------------------------------------------------------------------
-// Diagnostics (collapsed)
-// ---------------------------------------------------------------------------
-
 void WaystonePlugin::DrawSectionDiagnostics() {
     if (!Ui::BeginDiagnostics(I18n::Tr("diag_tip"))) return;
     const Ui::Palette pal = Ui::Colors();
@@ -731,10 +702,11 @@ void WaystonePlugin::DrawSectionDiagnostics() {
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(refresh.c_str());
     ImGui::PopTextWrapPos();
+    if (const auto faults = m_worker.Faults())
+        WrappedDisabled(I18n::TrF("diag_faults", { { "count", std::to_string(faults) } }));
     switch (m_settingsNoteKind) {
-    case WaystoneHelperConfig::LoadNote::UnreadableKept: Ui::Hint(I18n::Tr("diag_note_unreadable_kept")); break;
-    case WaystoneHelperConfig::LoadNote::Unreadable:     Ui::Hint(I18n::Tr("diag_note_unreadable")); break;
-    case WaystoneHelperConfig::LoadNote::Damaged:        Ui::Hint(I18n::Tr("diag_note_damaged")); break;
+    case WaystoneHelperConfig::LoadNote::Unreadable: Ui::Hint(I18n::Tr("diag_note_unreadable")); break;
+    case WaystoneHelperConfig::LoadNote::Damaged:    Ui::Hint(I18n::Tr("diag_note_damaged")); break;
     case WaystoneHelperConfig::LoadNote::LegacyBorder:
         Ui::Hint(I18n::TrF("diag_note_legacy_border", { { "name", I18n::Tr("group_name_border") } }).c_str());
         break;
@@ -826,10 +798,6 @@ void WaystonePlugin::DrawSectionDiagnostics() {
     if (m_lastHoveredAddress) WrappedDisabled(I18n::TrF("diag_last_hovered", { { "name", m_lastHoveredName } }));
     Ui::EndDiagnostics();
 }
-
-// ---------------------------------------------------------------------------
-// Controls
-// ---------------------------------------------------------------------------
 
 bool WaystonePlugin::DrawMinInput(const char* id, int* v, int maxV, const char* zeroText) {
     const bool changed = ImGui::DragInt(id, v, 0.5f, 0, maxV, *v == 0 ? zeroText : "%d", ImGuiSliderFlags_AlwaysClamp);

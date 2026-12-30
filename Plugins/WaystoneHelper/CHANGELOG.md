@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1
+
+- Built with the plugin SDK headers of POEFixer 438. Nothing changes in what the plugin does.
+
 ## 1.5.0
 
 - Badges appear without hovering, however many stash tabs you have visited.
